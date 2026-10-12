@@ -20,3 +20,7 @@
 -dontwarn com.google.android.gms.ads.identifier.**
 -dontwarn com.google.android.gms.appset.**
 -dontwarn com.google.android.gms.tasks.**
+
+# Keep the marker a wrapper SDK ships, so SdkHeaderResolver can find it by name
+# and read SDK_HEADER_VALUE for the X-SDK header.
+-keep class com.swmansion.detour.DetourWrapperMarker { *; }
