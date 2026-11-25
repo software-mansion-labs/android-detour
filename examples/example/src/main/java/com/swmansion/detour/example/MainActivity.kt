@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.swmansion.detour.example.databinding.ActivityMainBinding
 import com.swmansion.detour.example.storage.EncryptedStorageProvider
 import com.swmansion.detour.Detour
@@ -16,6 +19,9 @@ import com.swmansion.detour.models.LinkProcessingMode
 import com.swmansion.detour.models.LinkResult
 import com.swmansion.detour.models.LinkType
 import com.swmansion.detour.example.BuildConfig
+import com.swmansion.detour.experiments.DetourExperiments
+import com.swmansion.detour.experiments.DetourExperimentsConfig
+import kotlinx.coroutines.launch
 
 /**
  * Full example: DetourDelegate + LinkProcessingMode.ALL.
@@ -51,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         Detour.initialize(this, detourDelegate.config)
+        startExperiments()
         setupButtons()
 
         // Process links (Universal + Scheme + Deferred)
@@ -60,6 +67,8 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // Debuggable builds: `?detour_experiments_force=promo:B` forces a variant.
+        if (DetourExperiments.handleIntent(intent)) renderExperiments()
         detourDelegate.onNewIntent(intent)
     }
 
@@ -141,6 +150,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startExperiments() {
+        // The same API key, App ID and storage as Detour, so both SDKs share the device id.
+        DetourExperiments.start(
+            this,
+            DetourExperimentsConfig(
+                apiKey = BuildConfig.DETOUR_API_KEY,
+                appId = BuildConfig.DETOUR_APP_ID,
+                registry = ExampleExperiments.registry,
+                storage = detourDelegate.config.storage,
+            )
+        )
+        DetourExperiments.handleIntent(intent)
+
+        // Reads before the session starts return the defaults; render again once it has.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                DetourExperiments.isReady.collect { renderExperiments() }
+            }
+        }
+    }
+
+    private fun renderExperiments() {
+        val promo = DetourExperiments.experiment(ExampleExperiments.promo)
+        val checkout = DetourExperiments.flag(ExampleExperiments.newCheckout)
+        binding.experimentsText.text = buildString {
+            append("promo: ${promo.variant} (${promo.source.wireName})\n")
+            append("headline: ${promo.payload?.get("headline") ?: "-"}\n")
+            append("new_checkout: ${if (checkout.isEnabled) "on" else "off"} (${checkout.source.wireName})\n")
+            append(if (promo.isResolved) "Session started" else "Waiting for the session...")
+        }
+        Log.d(TAG, "Experiments: $promo, $checkout")
+    }
+
     private fun setupButtons() {
         binding.btnProduct.setOnClickListener {
             startActivity(Intent(this, ProductActivity::class.java))
@@ -148,6 +190,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnPromo.setOnClickListener {
             startActivity(Intent(this, PromoActivity::class.java))
+        }
+
+        binding.btnLogPurchase.setOnClickListener {
+            DetourExperiments.experiment(ExampleExperiments.promo).logOutcome("purchase", value = 9.99)
+            Toast.makeText(this, "Outcome logged", Toast.LENGTH_SHORT).show()
         }
     }
 
