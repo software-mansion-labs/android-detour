@@ -1,0 +1,149 @@
+package com.swmansion.detour.experiments
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+
+/**
+ * A/B/n experiments and feature flags, assigned on the Detour device id.
+ *
+ * ```
+ * val promo = DetourExperiment(key = "promo", variants = listOf("A", "B"), metrics = listOf("purchase"))
+ *
+ * DetourExperiments.start(context, DetourExperimentsConfig(apiKey, appId, registry = listOf(promo)))
+ *
+ * val result = DetourExperiments.experiment(promo)
+ * if (result.variant == "B") showNewPromo()
+ * result.logOutcome("purchase", value = 9.99)
+ * ```
+ *
+ * Each launch takes one session: the variants of a process never change in front of the user.
+ * A remote config fetched later, on a foreground, is used from the next cold start.
+ */
+object DetourExperiments {
+
+    private const val TAG = "DetourExperiments"
+
+    @Volatile
+    private var runtime: ExperimentsRuntime? = null
+
+    private val ready = MutableStateFlow(false)
+
+    @Volatile
+    private var warnedNotStarted = false
+
+    /**
+     * `true` once the session of this launch has started, and always while disabled. Before it,
+     * every result is its default with `isResolved = false`.
+     */
+    @JvmStatic
+    val isReady: StateFlow<Boolean> = ready.asStateFlow()
+
+    /** The events waiting to be sent. */
+    @JvmStatic
+    val pendingCount: Int get() = runtime?.pendingCount ?: 0
+
+    /** The events dropped: over the queue limit of 500, or older than 7 days. */
+    @JvmStatic
+    val droppedCount: Int get() = runtime?.droppedCount ?: 0
+
+    /**
+     * Starts the launch: reads the cached config and the device id, and fetches the remote config.
+     * Call once, in `Application.onCreate()` or before the first read. Later calls are ignored.
+     */
+    @JvmStatic
+    @Synchronized
+    fun start(context: Context, config: DetourExperimentsConfig) {
+        if (runtime != null) {
+            Log.w(TAG, "[Detour:EXPERIMENTS] Already started; this call is ignored.")
+            return
+        }
+        val started = ExperimentsRuntime(config, ExperimentsEnvironment.create(context, config), ready)
+        runtime = started
+        started.start()
+    }
+
+    /** The variant of [declaration] for this device. With [DetourExposureMode.AUTO], logs its exposure. */
+    @JvmStatic
+    fun experiment(declaration: DetourExperiment): ExperimentResult =
+        runtime?.experiment(declaration) ?: notStarted().let {
+            ExperimentResult(
+                key = declaration.key,
+                variant = Assignment.controlVariant(declaration.variants),
+                payload = declaration.payloads[Assignment.controlVariant(declaration.variants)],
+                source = DetourAssignmentSource.DEFAULT,
+                isResolved = false,
+                exposure = {},
+                outcome = { _, _, _ -> },
+            )
+        }
+
+    /** The variant of [declaration] for this device. With [DetourExposureMode.AUTO], logs its exposure. */
+    @JvmStatic
+    fun flag(declaration: DetourFlag): FlagResult =
+        runtime?.flag(declaration) ?: notStarted().let {
+            FlagResult(
+                key = declaration.key,
+                variant = declaration.defaultVariant,
+                payload = declaration.payloads[declaration.defaultVariant],
+                source = DetourAssignmentSource.DEFAULT,
+                isResolved = false,
+                exposure = {},
+            )
+        }
+
+    /** Suspends until [isReady]. */
+    suspend fun waitUntilReady() {
+        ready.first { it }
+    }
+
+    /**
+     * Consent. `false`: every result is its default, and nothing more is stored, fetched or sent;
+     * the session of this launch is ignored. `true` starts the launch, if it has not run.
+     */
+    @JvmStatic
+    fun setEnabled(enabled: Boolean) {
+        runtime?.setEnabled(enabled) ?: notStarted()
+    }
+
+    /**
+     * Drops the queued exposures and outcomes and the cached remote config, after a fetch in flight
+     * settles. Call [setEnabled] with `false` first. The device id stays: the Detour SDK owns it.
+     */
+    suspend fun clearData() {
+        runtime?.clearData() ?: notStarted()
+    }
+
+    /**
+     * Fetches the remote config now. A changed config takes effect from the next cold start.
+     * Does nothing while disabled.
+     */
+    suspend fun refreshRemoteConfig(): DetourRemoteConfigRefreshResult =
+        runtime?.refreshRemoteConfig() ?: DetourRemoteConfigRefreshResult(changed = false, config = null)
+
+    /** Sends the queued events now, unless a retry is scheduled. */
+    suspend fun flush() {
+        runtime?.flush()
+    }
+
+    /**
+     * Reads `?detour_experiments_force=<key>:<A-Z>` from a link, which may repeat, and forces those
+     * variants for the rest of the process. Debuggable builds only. Returns whether it forced one.
+     */
+    @JvmStatic
+    fun handleUrl(url: String): Boolean = runtime?.handleUrl(url) ?: false
+
+    /** [handleUrl] for the link an intent opens. Call it from `onCreate` and `onNewIntent`. */
+    @JvmStatic
+    fun handleIntent(intent: Intent?): Boolean = intent?.dataString?.let(::handleUrl) ?: false
+
+    private fun notStarted() {
+        if (warnedNotStarted) return
+        warnedNotStarted = true
+        Log.w(TAG, "[Detour:EXPERIMENTS] Not started: call DetourExperiments.start() first. Every result is its default.")
+    }
+}
