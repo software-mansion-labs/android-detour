@@ -213,6 +213,98 @@ DetourAnalytics.logRetention("week_1")
 
 See the [analytics docs](https://detour.swmansion.com/docs/) for the full event list and retention tracking setup.
 
+## Experiments & feature flags
+
+`detour-experiments` adds A/B/n experiments and feature flags, set up on the Detour dashboard. The variant is a hash of the Detour device id, computed exactly as the dashboard and the iOS and React Native SDKs compute it. The module reads that id from `detour-sdk` and never writes it.
+
+```kotlin
+dependencies {
+    implementation("com.swmansion.detour:detour-sdk:1.1.2")
+    implementation("com.swmansion.detour:detour-experiments:1.1.2")
+}
+```
+
+Both artifacts are released together, at the same version.
+
+<details>
+<summary>Experiments example</summary>
+
+```kotlin
+import com.swmansion.detour.experiments.DetourExperiment
+import com.swmansion.detour.experiments.DetourExperiments
+import com.swmansion.detour.experiments.DetourExperimentsConfig
+import com.swmansion.detour.experiments.DetourFlag
+
+val promo = DetourExperiment(
+    key = "promo",
+    variants = listOf("A", "B"),
+    metrics = listOf("purchase"),
+    payloads = mapOf("A" to mapOf("headline" to "Welcome back"), "B" to mapOf("headline" to "20% off")),
+)
+val newCheckout = DetourFlag(key = "new_checkout")
+
+// Once, next to Detour.initialize(), with the same credentials and storage as DetourConfig.
+DetourExperiments.start(
+    context,
+    DetourExperimentsConfig(
+        apiKey = "<REPLACE_WITH_YOUR_API_KEY>",
+        appId = "<REPLACE_WITH_YOUR_APP_ID>",
+        registry = listOf(promo, newCheckout),
+        storage = detourConfig.storage,
+    )
+)
+
+// Reads before the session starts return the defaults with isResolved = false: read again once ready.
+lifecycleScope.launch {
+    DetourExperiments.isReady.collect { render() }
+}
+
+fun render() {
+    val result = DetourExperiments.experiment(promo)   // logs the exposure, once
+    headline.text = result.payload?.get("headline") as? String
+    checkoutButton.isVisible = DetourExperiments.flag(newCheckout).isEnabled
+}
+
+// An outcome is a Detour App Event: metric names match ^[a-z0-9_]{1,64}$.
+DetourExperiments.experiment(promo).logOutcome("purchase", value = 9.99)
+```
+
+</details>
+
+- **One session per launch.** At launch the module reads the cached config and the device id and fetches the remote config, waiting at most `firstLaunchTimeoutMs` (400 ms) on a first launch, or `refreshTimeoutMs` (0 ms) with a cached config. Variants then stay fixed for the process. The config is fetched again when the app comes to the foreground, with no polling, and a change takes effect from the next cold start.
+- **Exposures** are logged the first time a result is read (`exposure = DetourExposureMode.MANUAL` waits for `logExposure()`), once per variant per launch, and only for devices really in a variant group.
+- **Consent.** Pass `enabled = false` until the user agrees: every result is its default, and nothing is stored, fetched or sent. `DetourExperiments.setEnabled(true)` starts the launch. On withdrawal, call `setEnabled(false)`, then `DetourExperiments.clearData()`, which drops the queued events and the cached config. The device id stays: `detour-sdk` owns it.
+- **Delivery.** Events are queued in storage and sent in batches, with backoff that honours `Retry-After`. The queue keeps up to 500 events for up to 7 days.
+- **Debug builds only:** `overrides = mapOf("promo" to "B")` in the config, and a forced-variant link, `?detour_experiments_force=promo:B` (it may repeat). Call `DetourExperiments.handleIntent(intent)` from `onCreate` and `onNewIntent` to read it. `devEvents = false` drops the events of a debuggable build.
+
+### DetourExperiments
+
+<details>
+<summary>DetourExperiments</summary>
+
+```kotlin
+object DetourExperiments {
+    fun start(context: Context, config: DetourExperimentsConfig)
+    fun experiment(declaration: DetourExperiment): ExperimentResult
+    fun flag(declaration: DetourFlag): FlagResult
+    val isReady: StateFlow<Boolean>
+    suspend fun waitUntilReady()
+    fun setEnabled(enabled: Boolean)
+    suspend fun clearData()
+    suspend fun refreshRemoteConfig(): DetourRemoteConfigRefreshResult
+    suspend fun flush()
+    val pendingCount: Int
+    val droppedCount: Int
+    fun handleUrl(url: String): Boolean
+    fun handleIntent(intent: Intent?): Boolean
+}
+
+class ExperimentResult { key, variant, payload, source, isResolved, logExposure(), logOutcome(metric, value?, step?) }
+class FlagResult { key, isEnabled, variant, payload, source, isResolved, logExposure() }
+```
+
+</details>
+
 ## Types
 
 ### DetourConfig
@@ -331,6 +423,9 @@ object Detour {
 
     /** Resolve a short link URL to its full data. */
     suspend fun resolveShortLink(url: String): ShortLinkResponse?
+
+    /** The persistent device id analytics sends. Java: getDeviceId(context, storage, callback). */
+    suspend fun getDeviceId(context: Context, storage: DetourStorage? = null): String
 }
 ```
 
