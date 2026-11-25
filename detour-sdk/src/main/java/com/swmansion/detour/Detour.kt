@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import com.swmansion.detour.analytics.DetourAnalytics
+import com.swmansion.detour.analytics.DeviceIds
 import com.swmansion.detour.api.DetourApiClient
 import com.swmansion.detour.api.UniversalLinkClickRecorder
 import com.swmansion.detour.fingerprint.FingerprintCollector
@@ -20,6 +21,11 @@ import com.swmansion.detour.storage.FirstLaunchDetector
 import com.swmansion.detour.utils.UrlHelpers
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Main entry point for Detour SDK.
@@ -201,6 +207,55 @@ object Detour {
 
         return apiClient.resolveShortLink(url)
     }
+
+    /**
+     * The persistent id of this device, the one Detour analytics sends as `device_id`.
+     *
+     * Generated and stored on the first call, then kept in memory for the process, so every caller
+     * and analytics share one id. Other Detour modules, such as Detour Experiments, read it here and
+     * never write it themselves.
+     *
+     * @param context Any context; only its application context is used.
+     * @param storage Where the id is stored. Pass the `storage` of your [DetourConfig], if it has
+     *                one. Defaults to the storage of [initialize], or to SharedPreferences before it.
+     */
+    // When the MMP identity store lands, this should wrap it (its install-scoped device id) instead
+    // of reading the analytics id directly.
+    @JvmStatic
+    suspend fun getDeviceId(context: Context, storage: DetourStorage? = null): String =
+        DeviceIds.provider(resolveStorage(context, storage)).getDeviceId()
+
+    /**
+     * [getDeviceId] for Java callers. [callback] runs on the main thread, and is not called when
+     * the storage cannot be read.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun getDeviceId(context: Context, storage: DetourStorage? = null, callback: DeviceIdCallback) {
+        callbackScope.launch {
+            val id = try {
+                getDeviceId(context, storage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "[Detour:DEVICE_ID] Reading the device id failed", e)
+                return@launch
+            }
+            withContext(Dispatchers.Main) { callback.onDeviceId(id) }
+        }
+    }
+
+    /** Receives the id of [getDeviceId]. */
+    fun interface DeviceIdCallback {
+        fun onDeviceId(deviceId: String)
+    }
+
+    private val callbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun resolveStorage(context: Context, explicit: DetourStorage?): DetourStorage =
+        explicit
+            ?: (if (isInitialized) storage else null)
+            ?: DefaultStorageProvider(context.applicationContext)
 
     /**
      * Process Universal App Link from URI.
