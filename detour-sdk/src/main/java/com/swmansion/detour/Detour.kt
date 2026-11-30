@@ -27,13 +27,18 @@ import com.swmansion.detour.consent.DetourPurpose
 import com.swmansion.detour.consent.KillSwitchReporter
 import com.swmansion.detour.consent.SdkConfigStore
 import com.swmansion.detour.identifiers.AdvertisingIdReader
+import com.swmansion.detour.identifiers.AppSetIdReader
 import com.swmansion.detour.identifiers.DeviceIdentifiers
 import com.swmansion.detour.identifiers.DeviceIdentifiersReporter
 import com.swmansion.detour.identifiers.ReadDecision
+import com.swmansion.detour.identifiers.isUnknown
+import com.swmansion.detour.identifiers.startRead
+import com.swmansion.detour.identifiers.valueOrNull
 import com.swmansion.detour.identifiers.readDecision
 import com.swmansion.detour.identity.UserIdStore
 import com.swmansion.detour.identity.userIdRejection
 import com.swmansion.detour.models.AdvertisingId
+import com.swmansion.detour.models.AppSetId
 import com.swmansion.detour.models.DirectMatchRequest
 import com.swmansion.detour.models.LinkProcessingMode
 import com.swmansion.detour.models.LinkResult
@@ -57,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -119,6 +125,7 @@ object Detour {
     private lateinit var metaInstallReferrerReader: MetaInstallReferrerReader
     private lateinit var lateMetaReferrerSender: LateMetaReferrerSender
     private lateinit var advertisingIdReader: AdvertisingIdReader
+    private lateinit var appSetIdReader: AppSetIdReader
     private lateinit var deviceIdentifiersReporter: DeviceIdentifiersReporter
     @Volatile private var isInForeground = false
     private lateinit var requestContext: RequestContextProvider
@@ -214,26 +221,33 @@ object Detour {
     // PROVISIONAL: each identifier is read only once the Detour server turns it on for the app, so a
     // legal answer that comes later changes a flag, not the SDK.
     private const val READ_ADVERTISING_ID_FLAG = "read_advertising_id"
+    private const val READ_APP_SET_ID_FLAG = "read_app_set_id"
 
-    // The advertising ID is only for postbacks to ad networks, so it needs that purpose, not attribution.
+    // The advertising ID is only for postbacks to ad networks, so it needs that purpose. An mmp
+    // request already has consent to attribution, which the App Set ID needs.
     private suspend fun deviceIdentifiers(sdkPackage: String): DeviceIdentifiers {
         if (sdkPackage != "mmp" || config.attribution?.isChildDirected == true) return DeviceIdentifiers.NONE
         val serverConfig = if (sdkConfigStore.isKnown()) sdkConfigStore.current() else null
-        val unknownAdvertisingId = DeviceIdentifiers(unknownFields = setOf(DeviceIdentifiers.ADVERTISING_ID_FIELD))
-        return when (readDecision(READ_ADVERTISING_ID_FLAG, decideNow(DetourPurpose.AD_NETWORK_SHARING), serverConfig)) {
-            ReadDecision.SKIP -> DeviceIdentifiers.NONE
-            ReadDecision.UNKNOWN -> unknownAdvertisingId
-            ReadDecision.READ -> {
-                // The read binds to Google Play services and can take long; it runs outside the
-                // caller, so the caller stops waiting at the limit. A failed or slow read is unknown.
-                val reading = scope.async { runCatching { advertisingIdReader.read() } }
-                val read = withTimeoutOrNull(AdvertisingIdReader.TIMEOUT_MS) { reading.await() }
-                read?.exceptionOrNull()?.let { Log.w(TAG, "[Detour:ATTRIBUTION] Advertising ID unavailable", it) }
-                if (read == null || read.isFailure) unknownAdvertisingId
-                else DeviceIdentifiers(read.getOrNull()?.let(::AdvertisingId))
-            }
+        val appSetIdGate = if (config.attribution?.readsAppSetId == true) GateDecision.SEND else GateDecision.DROP
+        // Both reads bind to Google Play services and can take long; they run outside the caller, so
+        // the caller stops waiting at the limit.
+        val advertisingId = scope.startRead(
+            readDecision(READ_ADVERTISING_ID_FLAG, decideNow(DetourPurpose.AD_NETWORK_SHARING), serverConfig),
+            onFailure = { Log.w(TAG, "[Detour:ATTRIBUTION] Advertising ID unavailable", it) },
+        ) { advertisingIdReader.read()?.let(::AdvertisingId) }
+        val appSetId = scope.startRead(
+            readDecision(READ_APP_SET_ID_FLAG, appSetIdGate, serverConfig),
+            onFailure = { Log.w(TAG, "[Detour:ATTRIBUTION] App Set ID unavailable", it) },
+        ) { appSetIdReader.read() }
+        // Each read that ended within the limit goes; a slow one does not drop the other.
+        withTimeoutOrNull(AdvertisingIdReader.TIMEOUT_MS) { joinAll(advertisingId, appSetId) }
+        val unknownFields = buildSet {
+            if (advertisingId.isUnknown()) add(DeviceIdentifiers.ADVERTISING_ID_FIELD)
+            if (appSetId.isUnknown()) add(DeviceIdentifiers.APP_SET_ID_FIELD)
         }
+        return DeviceIdentifiers(advertisingId.valueOrNull(), appSetId.valueOrNull(), unknownFields)
     }
+
 
     private suspend fun canSendDeviceIdentifiers(): Boolean =
         config.attribution != null && isEnabled() && DeviceIdentifiersReporter.canSend(
@@ -415,6 +429,7 @@ object Detour {
             send = sdkApiClient::sendLateMetaReferrer,
         )
         this.advertisingIdReader = AdvertisingIdReader(context.applicationContext)
+        this.appSetIdReader = AppSetIdReader(context.applicationContext)
         this.deviceIdentifiersReporter = DeviceIdentifiersReporter(
             storage,
             canSend = ::canSendDeviceIdentifiers,
@@ -671,12 +686,13 @@ object Detour {
         val sdkPackage: String,
         val metaReferrer: MetaInstallReferrer? = null,
         val advertisingId: AdvertisingId? = null,
+        val appSetId: AppSetId? = null,
     )
 
     // matchLink returns only after a 2xx or a 404 and throws otherwise; both save the install, so
     // the server has the identifiers the body carried.
     private suspend fun markSentWithMatch(fields: AttributionFields, deviceId: String) =
-        deviceIdentifiersReporter.markSent(DeviceIdentifiers(fields.advertisingId), deviceId)
+        deviceIdentifiersReporter.markSent(DeviceIdentifiers(fields.advertisingId, fields.appSetId), deviceId)
 
     // One decision for the header and the fields: none of them goes out as core.
     private suspend fun attributionFields(deviceId: String, matchEnded: Deferred<Unit>): AttributionFields {
@@ -691,7 +707,8 @@ object Detour {
                 lateMetaReferrerSender.sendKept()
             }
         }
-        return AttributionFields(sdkPackage, metaReferrer, identifiers.await().advertisingId)
+        val read = identifiers.await()
+        return AttributionFields(sdkPackage, metaReferrer, read.advertisingId, read.appSetId)
     }
 
     /**
@@ -767,7 +784,9 @@ object Detour {
                 Log.d(TAG, "Using direct matching with click_id")
                 val fields = attribution.await()
                 apiClient.matchLink(
-                    DirectMatchRequest(clickId, deviceId, userId, referrer, fields.metaReferrer, fields.advertisingId),
+                    DirectMatchRequest(
+                        clickId, deviceId, userId, referrer, fields.metaReferrer, fields.advertisingId, fields.appSetId,
+                    ),
                     sdkPackage = fields.sdkPackage,
                 ).also { markSentWithMatch(fields, deviceId) }
             } else {
@@ -786,6 +805,7 @@ object Detour {
                         installReferrer = referrer,
                         metaInstallReferrer = fields.metaReferrer,
                         advertisingId = fields.advertisingId,
+                        appSetId = fields.appSetId,
                     ),
                     sdkPackage = fields.sdkPackage,
                 ).also { markSentWithMatch(fields, deviceId) }

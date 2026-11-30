@@ -9,6 +9,7 @@ import com.swmansion.detour.api.HttpClient
 import com.swmansion.detour.consent.GateDecision
 import com.swmansion.detour.consent.SdkConfig
 import com.swmansion.detour.models.AdvertisingId
+import com.swmansion.detour.models.AppSetId
 import com.swmansion.detour.storage.DetourStorage
 import com.swmansion.detour.storage.StorageKeys
 import kotlinx.coroutines.CancellationException
@@ -28,16 +29,19 @@ import java.security.MessageDigest
  */
 internal data class DeviceIdentifiers(
     val advertisingId: AdvertisingId? = null,
+    val appSetId: AppSetId? = null,
     val unknownFields: Set<String> = emptySet(),
 ) {
 
     /** Each identifier the SDK has, as its JSON value, by request field name. */
     fun encodedFields(): Map<String, String> = buildMap {
         advertisingId?.let { put(ADVERTISING_ID_FIELD, HttpClient.gson.toJson(it)) }
+        appSetId?.let { put(APP_SET_ID_FIELD, HttpClient.gson.toJson(it)) }
     }
 
     companion object {
         const val ADVERTISING_ID_FIELD = "advertising_id"
+        const val APP_SET_ID_FIELD = "app_set_id"
         val NONE = DeviceIdentifiers()
     }
 }
