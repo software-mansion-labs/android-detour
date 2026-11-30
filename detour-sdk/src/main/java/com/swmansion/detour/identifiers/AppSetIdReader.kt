@@ -1,7 +1,6 @@
 package com.swmansion.detour.identifiers
 
 import android.content.Context
-import android.util.Log
 import com.google.android.gms.appset.AppSet
 import com.google.android.gms.appset.AppSetIdInfo
 import com.google.android.gms.tasks.Tasks
@@ -14,25 +13,18 @@ import java.util.concurrent.TimeUnit
  */
 internal class AppSetIdReader(private val context: Context) {
 
-    /** The App Set ID, or null without the library or on an error. Blocks. */
+    /**
+     * The App Set ID, or null without the library. Throws when Play services fails or takes longer
+     * than the limit, so the SDK keeps the ID the server has. Blocks.
+     */
     fun read(): AppSetId? {
         if (!isLibraryPresent) return null
-        return try {
-            // With a limit: a Play services that never answers would block an IO thread for good.
-            val info = Tasks.await(AppSet.getClient(context).appSetIdInfo, AdvertisingIdReader.TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            info.id.takeIf { it.isNotBlank() }?.let { AppSetId(it.lowercase(), scopeName(info.scope)) }
-        } catch (e: Exception) {
-            Log.w(TAG, "[Detour:ATTRIBUTION] App Set ID unavailable", e)
-            null
-        } catch (e: LinkageError) {
-            Log.w(TAG, "[Detour:ATTRIBUTION] App Set ID unavailable", e)
-            null
-        }
+        // With a limit: a Play services that never answers would block an IO thread for good.
+        val info = Tasks.await(AppSet.getClient(context).appSetIdInfo, AdvertisingIdReader.TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        return info.id.takeIf { it.isNotBlank() }?.let { AppSetId(it.lowercase(), scopeName(info.scope)) }
     }
 
     companion object {
-        private const val TAG = "Detour"
-
         private val isLibraryPresent: Boolean by lazy {
             runCatching { Class.forName("com.google.android.gms.appset.AppSet") }.isSuccess
         }

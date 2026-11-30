@@ -31,6 +31,9 @@ import com.swmansion.detour.identifiers.AppSetIdReader
 import com.swmansion.detour.identifiers.DeviceIdentifiers
 import com.swmansion.detour.identifiers.DeviceIdentifiersReporter
 import com.swmansion.detour.identifiers.ReadDecision
+import com.swmansion.detour.identifiers.isUnknown
+import com.swmansion.detour.identifiers.startRead
+import com.swmansion.detour.identifiers.valueOrNull
 import com.swmansion.detour.identifiers.readDecision
 import com.swmansion.detour.identity.UserIdStore
 import com.swmansion.detour.identity.userIdRejection
@@ -226,12 +229,16 @@ object Detour {
         if (sdkPackage != "mmp" || config.attribution?.isChildDirected == true) return DeviceIdentifiers.NONE
         val serverConfig = if (sdkConfigStore.isKnown()) sdkConfigStore.current() else null
         val appSetIdGate = if (config.attribution?.readsAppSetId == true) GateDecision.SEND else GateDecision.DROP
-        val advertisingId = startRead("Advertising ID", readDecision(READ_ADVERTISING_ID_FLAG, decideNow(DetourPurpose.AD_NETWORK_SHARING), serverConfig)) {
-            advertisingIdReader.read()?.let(::AdvertisingId)
-        }
-        val appSetId = startRead("App Set ID", readDecision(READ_APP_SET_ID_FLAG, appSetIdGate, serverConfig)) {
-            appSetIdReader.read()
-        }
+        // Both reads bind to Google Play services and can take long; they run outside the caller, so
+        // the caller stops waiting at the limit.
+        val advertisingId = scope.startRead(
+            readDecision(READ_ADVERTISING_ID_FLAG, decideNow(DetourPurpose.AD_NETWORK_SHARING), serverConfig),
+            onFailure = { Log.w(TAG, "[Detour:ATTRIBUTION] Advertising ID unavailable", it) },
+        ) { advertisingIdReader.read()?.let(::AdvertisingId) }
+        val appSetId = scope.startRead(
+            readDecision(READ_APP_SET_ID_FLAG, appSetIdGate, serverConfig),
+            onFailure = { Log.w(TAG, "[Detour:ATTRIBUTION] App Set ID unavailable", it) },
+        ) { appSetIdReader.read() }
         // Each read that ended within the limit goes; a slow one does not drop the other.
         withTimeoutOrNull(AdvertisingIdReader.TIMEOUT_MS) { joinAll(advertisingId, appSetId) }
         val unknownFields = buildSet {
@@ -241,21 +248,6 @@ object Detour {
         return DeviceIdentifiers(advertisingId.valueOrNull(), appSetId.valueOrNull(), unknownFields)
     }
 
-    // Both reads bind to Google Play services and can take long; they run outside the caller, so
-    // the caller stops waiting at the limit. Null when the read does not run because the answer is
-    // not known yet; a failed read is a failure. Both keep the value the server has.
-    private fun <T> startRead(label: String, decision: ReadDecision, read: () -> T?): Deferred<Result<T?>?> =
-        scope.async {
-            when (decision) {
-                ReadDecision.READ -> runCatching(read).onFailure { Log.w(TAG, "[Detour:ATTRIBUTION] $label unavailable", it) }
-                ReadDecision.SKIP -> Result.success(null)
-                ReadDecision.UNKNOWN -> null
-            }
-        }
-
-    private suspend fun Deferred<Result<*>?>.isUnknown(): Boolean = !isCompleted || await()?.isSuccess != true
-
-    private suspend fun <T> Deferred<Result<T?>?>.valueOrNull(): T? = if (isCompleted) await()?.getOrNull() else null
 
     private suspend fun canSendDeviceIdentifiers(): Boolean =
         config.attribution != null && isEnabled() && DeviceIdentifiersReporter.canSend(
