@@ -29,6 +29,8 @@ import com.swmansion.detour.consent.SdkConfigStore
 import com.swmansion.detour.identifiers.AdvertisingIdReader
 import com.swmansion.detour.identifiers.DeviceIdentifiers
 import com.swmansion.detour.identifiers.DeviceIdentifiersReporter
+import com.swmansion.detour.identifiers.ReadDecision
+import com.swmansion.detour.identifiers.readDecision
 import com.swmansion.detour.identity.UserIdStore
 import com.swmansion.detour.identity.userIdRejection
 import com.swmansion.detour.models.AdvertisingId
@@ -118,6 +120,7 @@ object Detour {
     private lateinit var lateMetaReferrerSender: LateMetaReferrerSender
     private lateinit var advertisingIdReader: AdvertisingIdReader
     private lateinit var deviceIdentifiersReporter: DeviceIdentifiersReporter
+    @Volatile private var isInForeground = false
     private lateinit var requestContext: RequestContextProvider
     private lateinit var installStore: InstallStore
     private lateinit var userIdStore: UserIdStore
@@ -208,17 +211,28 @@ object Detour {
         if (isInitialized) scope.launch { deviceIdentifiersReporter.sync() }
     }
 
+    // PROVISIONAL: each identifier is read only once the Detour server turns it on for the app, so a
+    // legal answer that comes later changes a flag, not the SDK.
+    private const val READ_ADVERTISING_ID_FLAG = "read_advertising_id"
+
     // The advertising ID is only for postbacks to ad networks, so it needs that purpose, not attribution.
     private suspend fun deviceIdentifiers(sdkPackage: String): DeviceIdentifiers {
-        if (sdkPackage != "mmp" || config.attribution?.isChildDirected == true ||
-            decideNow(DetourPurpose.AD_NETWORK_SHARING) != GateDecision.SEND
-        ) {
-            return DeviceIdentifiers.NONE
+        if (sdkPackage != "mmp" || config.attribution?.isChildDirected == true) return DeviceIdentifiers.NONE
+        val serverConfig = if (sdkConfigStore.isKnown()) sdkConfigStore.current() else null
+        val unknownAdvertisingId = DeviceIdentifiers(unknownFields = setOf(DeviceIdentifiers.ADVERTISING_ID_FIELD))
+        return when (readDecision(READ_ADVERTISING_ID_FLAG, decideNow(DetourPurpose.AD_NETWORK_SHARING), serverConfig)) {
+            ReadDecision.SKIP -> DeviceIdentifiers.NONE
+            ReadDecision.UNKNOWN -> unknownAdvertisingId
+            ReadDecision.READ -> {
+                // The read binds to Google Play services and can take long; it runs outside the
+                // caller, so the caller stops waiting at the limit. A failed or slow read is unknown.
+                val reading = scope.async { runCatching { advertisingIdReader.read() } }
+                val read = withTimeoutOrNull(AdvertisingIdReader.TIMEOUT_MS) { reading.await() }
+                read?.exceptionOrNull()?.let { Log.w(TAG, "[Detour:ATTRIBUTION] Advertising ID unavailable", it) }
+                if (read == null || read.isFailure) unknownAdvertisingId
+                else DeviceIdentifiers(read.getOrNull()?.let(::AdvertisingId))
+            }
         }
-        // The read binds to Google Play services and can take long; it runs outside the caller,
-        // so the caller stops waiting at the limit.
-        val reading = scope.async { advertisingIdReader.read() }
-        return DeviceIdentifiers(withTimeoutOrNull(AdvertisingIdReader.TIMEOUT_MS) { reading.await() }?.let(::AdvertisingId))
     }
 
     private suspend fun canSendDeviceIdentifiers(): Boolean =
@@ -407,12 +421,22 @@ object Detour {
             current = { deviceIdentifiers(requestSdkPackage(config)) },
             deviceId = { installStore.getDeviceId() },
             send = { fields -> sdkApiClient.sendDeviceIdentifiers(deviceIdentifiersBody(fields)) },
+            scope = scope,
+            isInForeground = { isInForeground },
         )
         // Also after the user changed the ads settings: the app comes back to the foreground.
         // ProcessLifecycleOwner must be observed from the main thread.
         Handler(Looper.getMainLooper()).post {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = syncDeviceIdentifiers()
+                override fun onStart(owner: LifecycleOwner) {
+                    isInForeground = true
+                    deviceIdentifiersReporter.startVisit()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    isInForeground = false
+                    deviceIdentifiersReporter.stopRetries()
+                }
             })
         }
         // A referrer kept on an earlier launch goes once the gate decides: the app passes its

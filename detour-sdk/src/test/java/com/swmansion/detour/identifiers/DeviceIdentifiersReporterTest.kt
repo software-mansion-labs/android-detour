@@ -2,9 +2,12 @@ package com.swmansion.detour.identifiers
 
 import com.google.gson.JsonObject
 import com.swmansion.detour.api.HttpClient
+import com.swmansion.detour.consent.GateDecision
+import com.swmansion.detour.consent.SdkConfig
 import com.swmansion.detour.models.AdvertisingId
 import com.swmansion.detour.models.DirectMatchRequest
 import com.swmansion.detour.test.InMemoryStorage
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,16 +20,78 @@ class DeviceIdentifiersReporterTest {
 
     @Test
     fun `only changed fields go out and a gone value is cleared`() {
-        val first = DeviceIdentifiersReporter.changes(DeviceIdentifiers(aaid).encodedFields(), emptyMap())
+        val first = DeviceIdentifiersReporter.changes(DeviceIdentifiers(aaid).encodedFields(), emptySet(), emptyMap())
         assertEquals(aaid.id, first.first.getAsJsonObject("advertising_id")["id"].asString)
         assertEquals("aaid", first.first.getAsJsonObject("advertising_id")["type"].asString)
 
-        val unchanged = DeviceIdentifiersReporter.changes(DeviceIdentifiers(aaid).encodedFields(), first.second)
+        val unchanged = DeviceIdentifiersReporter.changes(DeviceIdentifiers(aaid).encodedFields(), emptySet(), first.second)
         assertEquals(0, unchanged.first.size())
 
-        val withdrawn = DeviceIdentifiersReporter.changes(DeviceIdentifiers.NONE.encodedFields(), first.second)
+        val withdrawn = DeviceIdentifiersReporter.changes(emptyMap(), emptySet(), first.second)
         assertTrue(withdrawn.first["advertising_id"].isJsonNull)
         assertTrue(withdrawn.second.isEmpty())
+
+        val notKnown = DeviceIdentifiersReporter.changes(emptyMap(), setOf("advertising_id"), first.second)
+        assertEquals(0, notKnown.first.size())
+        assertEquals(first.second, notKnown.second)
+    }
+
+    @Test
+    fun `an identifier is read with consent and the flag, and is unknown while either is not known`() {
+        val flagOn = SdkConfig(1, emptyMap(), mapOf("read_advertising_id" to true))
+        val flagOff = SdkConfig(1, emptyMap())
+        assertEquals(ReadDecision.READ, readDecision("read_advertising_id", GateDecision.SEND, flagOn))
+        assertEquals(ReadDecision.SKIP, readDecision("read_advertising_id", GateDecision.SEND, flagOff))
+        assertEquals(ReadDecision.SKIP, readDecision("read_advertising_id", GateDecision.DROP, flagOn))
+        assertEquals(ReadDecision.UNKNOWN, readDecision("read_advertising_id", GateDecision.WAIT, flagOn))
+        assertEquals(ReadDecision.UNKNOWN, readDecision("read_advertising_id", GateDecision.SEND, null))
+    }
+
+    @Test
+    fun `a failed send is tried again in the foreground and stops once answered`() = runTest {
+        val answers = mutableListOf(false, true)
+        var sendCount = 0
+        val reporter = DeviceIdentifiersReporter(
+            InMemoryStorage(),
+            canSend = { true },
+            current = { DeviceIdentifiers(aaid) },
+            deviceId = { "device" },
+            send = { sendCount++; answers.removeFirstOrNull() ?: true },
+            scope = backgroundScope,
+            isInForeground = { true },
+        )
+
+        reporter.sync()
+        assertEquals(1, sendCount)
+        advanceTimeBy(2_001)
+        assertEquals(2, sendCount)
+        advanceTimeBy(200_000)
+        assertEquals(2, sendCount)
+    }
+
+    @Test
+    fun `no retry in the background or after the app left the foreground`() = runTest {
+        var isInForeground = false
+        var sendCount = 0
+        val reporter = DeviceIdentifiersReporter(
+            InMemoryStorage(),
+            canSend = { true },
+            current = { DeviceIdentifiers(aaid) },
+            deviceId = { "device" },
+            send = { sendCount++; false },
+            scope = backgroundScope,
+            isInForeground = { isInForeground },
+        )
+
+        reporter.sync()
+        advanceTimeBy(200_000)
+        assertEquals(1, sendCount)
+
+        isInForeground = true
+        reporter.sync()
+        reporter.stopRetries()
+        advanceTimeBy(200_000)
+        assertEquals(2, sendCount)
     }
 
     @Test
@@ -39,6 +104,8 @@ class DeviceIdentifiersReporterTest {
             current = { DeviceIdentifiers(aaid) },
             deviceId = { "3f2b8c1e-9d4a-4c55-8f0e-2a6b7c8d9e01" },
             send = { bodies += it; answer },
+            scope = backgroundScope,
+            isInForeground = { false },
         )
 
         reporter.sync()
@@ -62,6 +129,8 @@ class DeviceIdentifiersReporterTest {
             current = { current },
             deviceId = { "device" },
             send = { bodies += it; true },
+            scope = backgroundScope,
+            isInForeground = { false },
         )
 
         reporter.markSent(current, "device")
@@ -91,6 +160,8 @@ class DeviceIdentifiersReporterTest {
             current = { DeviceIdentifiers(aaid) },
             deviceId = { "device" },
             send = { bodies += it; true },
+            scope = backgroundScope,
+            isInForeground = { false },
         ).sync()
 
         assertTrue(bodies.isEmpty())
