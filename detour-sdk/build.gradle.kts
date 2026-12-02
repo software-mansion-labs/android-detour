@@ -60,7 +60,7 @@ dependencies {
 }
 
 mavenPublishing {
-    // Explicit, so the artifact id does not follow the folder name. Same values as before.
+    // Explicit, so the artifact id does not follow the folder name.
     coordinates("com.swmansion.detour", "detour-sdk", sdkVersion)
     publishToMavenCentral()
     signAllPublications()

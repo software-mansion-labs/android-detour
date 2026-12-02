@@ -98,8 +98,6 @@ class HttpTest {
         assertNull(result.retryAfterMs)
     }
 
-    // The remote config fetch, against a real HTTP server.
-
     private fun kotlinx.coroutines.test.TestScope.fetcher(cache: RemoteConfigCache) = RemoteConfigFetcher(
         backgroundScope, Dispatchers.IO, client, server.url("/api/experiments/remote-config").toString(),
         headers, cache, ExperimentsLog.SILENT,

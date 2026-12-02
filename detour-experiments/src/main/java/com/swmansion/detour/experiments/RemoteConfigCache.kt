@@ -51,7 +51,7 @@ internal class RemoteConfigCache(
         storageRead = true
     }
 
-    // Takes a config only when it is newer than the cached one.
+    // A stored copy read late, or an older answer, must not replace a newer config.
     suspend fun apply(incoming: DetourRemoteConfig?, persist: Boolean = true): Boolean {
         if (incoming == null) return false
         val current = memory

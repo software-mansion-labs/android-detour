@@ -135,7 +135,6 @@ internal class ExperimentsRuntime(
         if (enabled) sink?.flush()
     }
 
-    // For withdrawn consent: call `setEnabled(false)` first. The device id stays: the Detour SDK owns it.
     suspend fun clearData() = withContext(env.dispatcher) {
         // A refresh in flight would store its config after the clear. A request gives up after 8 s.
         fetcher.whenSettled()

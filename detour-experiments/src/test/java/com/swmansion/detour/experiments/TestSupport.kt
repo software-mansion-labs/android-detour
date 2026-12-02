@@ -43,7 +43,6 @@ internal class FakeBackend : okhttp3.Interceptor {
     @Volatile
     var remoteConfigGate: java.util.concurrent.CountDownLatch? = null
 
-    // Thrown in place of the remote config answer.
     @Volatile
     var remoteConfigFailure: RuntimeException? = null
 
@@ -73,7 +72,6 @@ internal class FakeBackend : okhttp3.Interceptor {
 
     fun count(pathSuffix: String) = requests.count { it.path.endsWith(pathSuffix) }
 
-    // Every event posted to the endpoint, in order.
     fun posted(pathSuffix: String): List<com.google.gson.JsonObject> =
         requests.filter { it.path.endsWith(pathSuffix) }.flatMap { request ->
             (com.google.gson.JsonParser.parseString(request.body).asJsonObject.getAsJsonArray("events"))

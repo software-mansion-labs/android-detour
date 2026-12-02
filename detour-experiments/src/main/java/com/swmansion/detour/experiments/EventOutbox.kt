@@ -120,19 +120,17 @@ internal class EventOutbox<T : Any>(
         startFlush()?.await()
     }
 
-    // Cancels the retry and sends nothing more. The stored queue stays for the next launch.
+    // The stored queue stays for the next launch.
     fun stop() {
         if (stopped) return
         stopped = true
         cancelScheduledRetry()
     }
 
-    // Undoes `stop`.
     fun resume() {
         stopped = false
     }
 
-    // Drops every pending item, in memory and in storage, and cancels the retry.
     suspend fun clear() {
         clears += 1
         queue = emptyList()
