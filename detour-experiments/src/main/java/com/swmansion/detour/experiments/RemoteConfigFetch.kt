@@ -9,7 +9,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
 
 /** The result of `DetourExperiments.refreshRemoteConfig()`. */
 data class DetourRemoteConfigRefreshResult(
@@ -88,7 +87,8 @@ internal class RemoteConfigFetcher(
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (e: IOException) {
+    } catch (e: Exception) {
+        // Not only an IOException: any failure here would fail the launch and leave it never ready.
         if (!failureStreak) {
             log.warn("Could not fetch remote config from $url; using the cached one. (${e.message})")
         }
