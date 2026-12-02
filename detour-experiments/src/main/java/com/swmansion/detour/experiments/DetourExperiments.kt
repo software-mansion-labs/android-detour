@@ -36,6 +36,9 @@ object DetourExperiments {
     @Volatile
     private var warnedNotStarted = false
 
+    // A consent choice made before `start`. It is the user's, so it wins over `config.enabled`.
+    private var enabledBeforeStart: Boolean? = null
+
     /**
      * `true` once the session of this launch has started, and always while disabled. Before it,
      * every result is its default with `isResolved = false`.
@@ -56,13 +59,17 @@ object DetourExperiments {
      * Call once, in `Application.onCreate()` or before the first read. Later calls are ignored.
      */
     @JvmStatic
+    fun start(context: Context, config: DetourExperimentsConfig) =
+        start(config) { ExperimentsEnvironment.create(context, it) }
+
     @Synchronized
-    fun start(context: Context, config: DetourExperimentsConfig) {
+    internal fun start(config: DetourExperimentsConfig, environment: (DetourExperimentsConfig) -> ExperimentsEnvironment) {
         if (runtime != null) {
             Log.w(TAG, "[Detour:EXPERIMENTS] Already started; this call is ignored.")
             return
         }
-        val started = ExperimentsRuntime(config, ExperimentsEnvironment.create(context, config), ready)
+        val effective = enabledBeforeStart?.let { config.copy(enabled = it) } ?: config
+        val started = ExperimentsRuntime(effective, environment(effective), ready)
         runtime = started
         started.start()
     }
@@ -104,15 +111,21 @@ object DetourExperiments {
     /**
      * Consent. `false`: every result is its default, and nothing more is stored, fetched or sent;
      * the session of this launch is ignored. `true` starts the launch, if it has not run.
+     * Called before [start], it is remembered and wins over `enabled` in the config.
      */
     @JvmStatic
     fun setEnabled(enabled: Boolean) {
-        runtime?.setEnabled(enabled) ?: notStarted()
+        // Under the lock of `start`, so a choice made while `start` runs is not lost.
+        synchronized(this) {
+            val started = runtime
+            if (started == null) enabledBeforeStart = enabled else started.setEnabled(enabled)
+        }
     }
 
     /**
      * Drops the queued exposures and outcomes and the cached remote config, after a fetch in flight
      * settles. Call [setEnabled] with `false` first. The device id stays: the Detour SDK owns it.
+     * Does nothing before [start]: to clear at launch, call [start] with `enabled = false` first.
      */
     suspend fun clearData() {
         runtime?.clearData() ?: notStarted()
@@ -140,6 +153,14 @@ object DetourExperiments {
     /** [handleUrl] for the link an intent opens. Call it from `onCreate` and `onNewIntent`. */
     @JvmStatic
     fun handleIntent(intent: Intent?): Boolean = intent?.dataString?.let(::handleUrl) ?: false
+
+    @Synchronized
+    internal fun resetForTests() {
+        runtime = null
+        enabledBeforeStart = null
+        warnedNotStarted = false
+        ready.value = false
+    }
 
     private fun notStarted() {
         if (warnedNotStarted) return
