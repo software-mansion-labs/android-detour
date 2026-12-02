@@ -189,7 +189,7 @@ internal class ExperimentsRuntime(
         log.warnOnce(
             "unregistered:${declaration.key}",
             "\"${declaration.key}\" is not in the registry passed to DetourExperiments.start(). " +
-                "Add it so overrides and the dashboard checks can see it.",
+                "Add it: the registry should list every experiment and flag the app reads.",
         )
     }
 

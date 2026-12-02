@@ -20,7 +20,8 @@ sealed interface DetourDeclaration {
 /**
  * An A/B/n experiment. `A` is the control variant.
  *
- * @property metrics The outcome metrics the experiment reports, for the dashboard.
+ * @property metrics The metric names the experiment logs with `logOutcome`. For your own reference:
+ *                   the SDK does not send or check them.
  * @property payloads A JSON object per variant. A payload set on the dashboard wins.
  */
 data class DetourExperiment @JvmOverloads constructor(
@@ -56,10 +57,6 @@ enum class DetourAssignmentSource(val wireName: String) {
     // Only these sources mean the device is in a variant group. Counting the others would inflate a group.
     internal val sendsExposure: Boolean
         get() = this == REMOTE || this == DEV_OVERRIDE
-
-    internal companion object {
-        fun fromWireName(name: String?): DetourAssignmentSource? = entries.firstOrNull { it.wireName == name }
-    }
 }
 
 /** An event Detour Experiments logs. */
