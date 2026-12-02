@@ -24,7 +24,8 @@ fun interface DetourExperimentEventListener {
  *                            10 000 ms.
  * @property devEvents `false` drops the events of a debuggable build. Not read with [onLogEvent].
  * @property storage The `storage` of your `DetourConfig`, if it has one, so both SDKs keep the same
- *                   device id. Defaults to SharedPreferences.
+ *                   device id. Defaults to SharedPreferences. After `Detour.initialize()`, the device
+ *                   id always comes from the storage of `DetourConfig`.
  * @property onLogEvent Receives every exposure and outcome instead of Detour, on a background thread.
  */
 data class DetourExperimentsConfig @JvmOverloads constructor(

@@ -219,12 +219,12 @@ See the [analytics docs](https://detour.swmansion.com/docs/) for the full event 
 
 ```kotlin
 dependencies {
-    implementation("com.swmansion.detour:detour-sdk:1.1.2")
-    implementation("com.swmansion.detour:detour-experiments:1.1.2")
+    implementation("com.swmansion.detour:detour-sdk:1.2.0")
+    implementation("com.swmansion.detour:detour-experiments:1.2.0")
 }
 ```
 
-Both artifacts are released together, at the same version.
+Available from 1.2.0. Both artifacts are released together: use the same version, 1.2.0 or later, for both.
 
 <details>
 <summary>Experiments example</summary>
@@ -243,7 +243,7 @@ val promo = DetourExperiment(
 )
 val newCheckout = DetourFlag(key = "new_checkout")
 
-// Once, next to Detour.initialize(), with the same credentials and storage as DetourConfig.
+// Once, after Detour.initialize(), with the same credentials and storage as DetourConfig.
 DetourExperiments.start(
     context,
     DetourExperimentsConfig(
@@ -265,15 +265,17 @@ fun render() {
     checkoutButton.isVisible = DetourExperiments.flag(newCheckout).isEnabled
 }
 
-// An outcome is a Detour App Event: metric names match ^[a-z0-9_]{1,64}$.
+// An outcome is a Detour App Event. Its metric name matches ^[a-z0-9_]{1,64}$ and is not reserved.
 DetourExperiments.experiment(promo).logOutcome("purchase", value = 9.99)
 ```
 
 </details>
 
 - **One session per launch.** At launch the module reads the cached config and the device id and fetches the remote config, waiting at most `firstLaunchTimeoutMs` (400 ms) on a first launch, or `refreshTimeoutMs` (0 ms) with a cached config. Variants then stay fixed for the process. The config is fetched again when the app comes to the foreground, with no polling, and a change takes effect from the next cold start.
+- **Start order.** Call `Detour.initialize()` first, then `DetourExperiments.start()`. If you start Experiments first, pass it the same `storage` object as `DetourConfig.storage` (or pass none to both). The storage of `Detour.initialize()` always wins for the device id: an id read earlier from another storage is replaced, with a warning in Logcat, and that launch may then assign variants on a different id than the one analytics sends.
 - **Exposures** are logged the first time a result is read (`exposure = DetourExposureMode.MANUAL` waits for `logExposure()`), once per variant per launch, and only for devices really in a variant group.
-- **Consent.** Pass `enabled = false` until the user agrees: every result is its default, and nothing is stored, fetched or sent. `DetourExperiments.setEnabled(true)` starts the launch. On withdrawal, call `setEnabled(false)`, then `DetourExperiments.clearData()`, which drops the queued events and the cached config. The device id stays: `detour-sdk` owns it.
+- **Outcome names.** `logOutcome` sends a Detour App Event, so the metric follows the App Event rules: it matches `^[a-z0-9_]{1,64}$`, does not start with `af_` or `dt_`, and is not `opened_via_universal_link`. An outcome with any other name is dropped, with a warning in a debuggable build.
+- **Consent.** Pass `enabled = false` until the user agrees: every result is its default, and nothing is stored, fetched or sent. `DetourExperiments.setEnabled(true)` starts the launch. A `setEnabled(...)` called before `start(...)` is remembered and wins over `enabled` in the config. On withdrawal, call `setEnabled(false)`, then `DetourExperiments.clearData()`, which drops the queued events and the cached config. `clearData()` does nothing before `start(...)`: to clear at launch, call `start(...)` with `enabled = false` first, then `clearData()`. The device id stays: `detour-sdk` owns it.
 - **Delivery.** Events are queued in storage and sent in batches, with backoff that honours `Retry-After`. The queue keeps up to 500 events for up to 7 days.
 - **Debug builds only:** `overrides = mapOf("promo" to "B")` in the config, and a forced-variant link, `?detour_experiments_force=promo:B` (it may repeat). Call `DetourExperiments.handleIntent(intent)` from `onCreate` and `onNewIntent` to read it. `devEvents = false` drops the events of a debuggable build.
 
@@ -424,7 +426,10 @@ object Detour {
     /** Resolve a short link URL to its full data. */
     suspend fun resolveShortLink(url: String): ShortLinkResponse?
 
-    /** The persistent device id analytics sends. Java: getDeviceId(context, storage, callback). */
+    /**
+     * The persistent device id analytics sends. Java: getDeviceId(context, storage, callback).
+     * Call initialize() first, or pass the storage of DetourConfig: the storage of initialize() always wins.
+     */
     suspend fun getDeviceId(context: Context, storage: DetourStorage? = null): String
 }
 ```

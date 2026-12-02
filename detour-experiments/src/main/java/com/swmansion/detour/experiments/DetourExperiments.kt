@@ -57,6 +57,10 @@ object DetourExperiments {
     /**
      * Starts the launch: reads the cached config and the device id, and fetches the remote config.
      * Call once, in `Application.onCreate()` or before the first read. Later calls are ignored.
+     *
+     * Call `Detour.initialize()` first, or pass the same `storage` to both. The storage of
+     * `Detour.initialize()` always wins for the device id, so an id this call read from another
+     * storage is not the one analytics sends.
      */
     @JvmStatic
     fun start(context: Context, config: DetourExperimentsConfig) =
