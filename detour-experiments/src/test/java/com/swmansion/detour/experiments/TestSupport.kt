@@ -43,6 +43,10 @@ internal class FakeBackend : okhttp3.Interceptor {
     @Volatile
     var remoteConfigGate: java.util.concurrent.CountDownLatch? = null
 
+    // Thrown in place of the remote config answer.
+    @Volatile
+    var remoteConfigFailure: RuntimeException? = null
+
     val client: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder().addInterceptor(this).build()
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
@@ -52,6 +56,7 @@ internal class FakeBackend : okhttp3.Interceptor {
         requests += Recorded(request.method, path, request.headers, body)
         val reply = if (path.endsWith("/remote-config")) {
             remoteConfigGate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            remoteConfigFailure?.let { throw it }
             remoteConfig
         } else {
             events

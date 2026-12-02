@@ -1,5 +1,7 @@
 package com.swmansion.detour.experiments
 
+import com.swmansion.detour.storage.DetourStorage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -10,6 +12,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,10 +42,25 @@ class RuntimeTest {
         io: CoroutineDispatcher? = null,
         deviceId: suspend () -> String = { TEST_DEVICE_ID },
         start: Boolean = true,
+        readsThrough: DetourStorage = storage,
     ): Harness {
-        val dispatcher = StandardTestDispatcher(testScheduler)
         val foreground = mutableListOf<() -> Unit>()
-        val env = ExperimentsEnvironment(
+        val env = environment(backend, readsThrough, foreground, debuggable, io, deviceId)
+        val runtime = ExperimentsRuntime(config.copy(registry = listOf(promo, darkMode)), env)
+        if (start) runtime.start()
+        return Harness(runtime, backend, storage, foreground)
+    }
+
+    private fun TestScope.environment(
+        backend: FakeBackend,
+        storage: DetourStorage,
+        foreground: MutableList<() -> Unit> = mutableListOf(),
+        debuggable: Boolean = false,
+        io: CoroutineDispatcher? = null,
+        deviceId: suspend () -> String = { TEST_DEVICE_ID },
+    ): ExperimentsEnvironment {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        return ExperimentsEnvironment(
             dispatcher = dispatcher,
             io = io ?: dispatcher,
             http = backend.client,
@@ -57,10 +75,25 @@ class RuntimeTest {
                 ({ foreground.remove(callback) })
             },
         )
-        val runtime = ExperimentsRuntime(config.copy(registry = listOf(promo, darkMode)), env)
-        if (start) runtime.start()
-        return Harness(runtime, backend, storage, foreground)
     }
+
+    // Answers a read of `gatedKey` only once `gate` opens, with the value stored when the read began.
+    private class SlowReadStorage(private val inner: InMemoryStorage, private val gatedKey: String) : DetourStorage {
+        val gate = CompletableDeferred<Unit>()
+
+        override suspend fun getItem(key: String): String? {
+            val value = inner.getItem(key)
+            if (key == gatedKey) gate.await()
+            return value
+        }
+
+        override suspend fun setItem(key: String, value: String) = inner.setItem(key, value)
+
+        override suspend fun removeItem(key: String) = inner.removeItem(key)
+    }
+
+    @After
+    fun resetSingleton() = DetourExperiments.resetForTests()
 
     private fun backendWith(experiments: String = "{}", flags: String = "{}") = FakeBackend().apply {
         remoteConfig = FakeBackend.Reply(200, remoteConfigJson(2, experiments, flags))
@@ -230,6 +263,79 @@ class RuntimeTest {
     }
 
     @Test
+    fun `enabling again after a disable keeps the session and sends each exposure once`() = runTest {
+        val h = harness(backend = backendWith("""{"promo":${ruleJson("B")}}"""))
+        advanceUntilIdle()
+        assertEquals("B", h.runtime.experiment(promo).variant)
+        advanceUntilIdle()
+
+        h.runtime.setEnabled(false)
+        advanceUntilIdle()
+        assertEquals("A", h.runtime.experiment(promo).variant)
+
+        h.runtime.setEnabled(true)
+        advanceUntilIdle()
+        val result = h.runtime.experiment(promo)
+        result.logOutcome("purchase")
+        advanceUntilIdle()
+
+        assertTrue(result.isResolved)
+        assertEquals("B", result.variant)
+        assertEquals(1, h.backend.count("/remote-config"))
+        assertEquals(1, h.backend.posted("/exposures").size)
+        assertEquals(1, h.backend.posted("/api/analytics/event").size)
+        assertEquals(1, h.foreground.size)
+    }
+
+    @Test
+    fun `setEnabled false before start wins over the config`() = runTest {
+        val backend = backendWith("""{"promo":${ruleJson("B")}}""")
+        val storage = InMemoryStorage()
+        val config = DetourExperimentsConfig(apiKey = "key-1", appId = "app-1", enabled = true, registry = listOf(promo))
+
+        DetourExperiments.setEnabled(false)
+        DetourExperiments.start(config) { environment(backend, storage) }
+        advanceUntilIdle()
+
+        val result = DetourExperiments.experiment(promo)
+        assertTrue(DetourExperiments.isReady.value)
+        assertTrue(result.isResolved)
+        assertEquals("A", result.variant)
+        assertEquals(emptyList<FakeBackend.Recorded>(), backend.requests)
+        assertEquals(emptyList<String>(), storage.writes)
+
+        DetourExperiments.setEnabled(true)
+        advanceUntilIdle()
+
+        assertEquals("B", DetourExperiments.experiment(promo).variant)
+    }
+
+    @Test
+    fun `setEnabled true before start wins over the config`() = runTest {
+        val backend = backendWith("""{"promo":${ruleJson("B")}}""")
+        val config = DetourExperimentsConfig(apiKey = "key-1", appId = "app-1", enabled = false, registry = listOf(promo))
+
+        DetourExperiments.setEnabled(true)
+        DetourExperiments.start(config) { environment(backend, InMemoryStorage()) }
+        advanceUntilIdle()
+
+        assertEquals("B", DetourExperiments.experiment(promo).variant)
+    }
+
+    @Test
+    fun `a fetch that throws something other than an IOException still starts the session`() = runTest {
+        val backend = FakeBackend().apply { remoteConfigFailure = IllegalStateException("broken interceptor") }
+        val h = harness(backend = backend)
+
+        advanceUntilIdle()
+
+        val result = h.runtime.experiment(promo)
+        assertTrue(result.isResolved)
+        assertEquals("A", result.variant)
+        assertEquals(DetourRemoteConfigRefreshResult(false, null), h.runtime.refreshRemoteConfig())
+    }
+
+    @Test
     fun `a 404 drops the cached config for the next launch, and this launch keeps its session`() = runTest {
         val storage = InMemoryStorage(mapOf(configKey to remoteConfigJson(2, """{"promo":${ruleJson("B")}}""")))
         val h = harness(storage = storage, backend = FakeBackend().apply { remoteConfig = FakeBackend.Reply(404) })
@@ -327,6 +433,25 @@ class RuntimeTest {
         clearing.await()
 
         assertFalse(storage.store.containsKey(configKey))
+    }
+
+    @Test
+    fun `a stored config still being read when clearData runs is not used afterwards`() = runTest {
+        val stored = InMemoryStorage(mapOf(configKey to remoteConfigJson(2, """{"promo":${ruleJson("B")}}""")))
+        val slow = SlowReadStorage(stored, gatedKey = configKey)
+        val backend = FakeBackend().apply { remoteConfig = FakeBackend.Reply(500) }
+        val h = harness(storage = stored, readsThrough = slow, backend = backend)
+        runCurrent()
+
+        h.runtime.clearData()
+        slow.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val result = h.runtime.experiment(promo)
+        assertTrue(result.isResolved)
+        assertEquals("A", result.variant)
+        assertEquals(DetourAssignmentSource.DEFAULT, result.source)
+        assertFalse(stored.store.containsKey(configKey))
     }
 
     @Test
