@@ -35,7 +35,7 @@ object DetourAnalytics {
      */
     internal fun initialize(config: DetourConfig, storage: DetourStorage) {
         apiClient = AnalyticsApiClient(config)
-        deviceIdProvider = DeviceIds.provider(storage)
+        deviceIdProvider = DeviceIds.bindToInitialize(storage)
         isInitialized = true
     }
 

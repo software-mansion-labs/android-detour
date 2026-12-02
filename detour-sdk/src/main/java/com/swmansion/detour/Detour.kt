@@ -215,12 +215,14 @@ object Detour {
      * and analytics share one id. Other Detour modules, such as Detour Experiments, read it here and
      * never write it themselves.
      *
+     * Call [initialize] first, or pass the `storage` of your [DetourConfig] here. The storage of
+     * [initialize] always wins: an id read earlier from another storage is not the one analytics
+     * sends, and [initialize] logs a warning.
+     *
      * @param context Any context; only its application context is used.
-     * @param storage Where the id is stored. Pass the `storage` of your [DetourConfig], if it has
-     *                one. Defaults to the storage of [initialize], or to SharedPreferences before it.
+     * @param storage Where the id is stored, before [initialize]. Defaults to SharedPreferences.
+     *                After [initialize] it is ignored: the id comes from the storage of [DetourConfig].
      */
-    // When the MMP identity store lands, this should wrap it (its install-scoped device id) instead
-    // of reading the analytics id directly.
     @JvmStatic
     suspend fun getDeviceId(context: Context, storage: DetourStorage? = null): String =
         DeviceIds.provider(resolveStorage(context, storage)).getDeviceId()
