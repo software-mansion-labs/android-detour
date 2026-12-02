@@ -123,11 +123,9 @@ internal class EventSink(
     }
 
     private fun enqueueOutcome(event: DetourOutcomeEvent) {
-        if (!APP_EVENT_NAME.matches(event.metric)) {
-            log.warn(
-                "Outcome \"${event.metric}\" dropped: outcomes are App Events; metric names must match " +
-                    "^[a-z0-9_]{1,64}$.",
-            )
+        // Checked here: the server refuses such a name, and the app would see only `onError`.
+        eventNameProblem(event.metric)?.let { problem ->
+            log.warn("Outcome \"${event.metric}\" dropped: outcomes are App Events, and $problem.")
             return
         }
         outcomes.enqueue(JsonObject().apply {
@@ -168,7 +166,6 @@ internal class EventSink(
         const val OUTBOX_STORAGE_KEY = "detour-experiments:event_outbox"
         const val OUTCOME_OUTBOX_STORAGE_KEY = "detour-experiments:outcome_outbox"
         const val MAX_APP_EVENT_BATCH_SIZE = 100
-        private val APP_EVENT_NAME = Regex("^[a-z0-9_]{1,64}$")
 
         fun isoTimestamp(millis: Long): String =
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)

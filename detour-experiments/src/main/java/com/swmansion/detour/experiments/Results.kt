@@ -25,7 +25,8 @@ class ExperimentResult internal constructor(
     /**
      * Logs an outcome of the experiment, as a Detour App Event.
      *
-     * @param metric Matches `^[a-z0-9_]{1,64}$`.
+     * @param metric An App Event name: it matches `^[a-z0-9_]{1,64}$`, does not start with `af_` or
+     *               `dt_`, and is not `opened_via_universal_link`. Any other name is dropped.
      * @param value A finite number, such as a revenue.
      * @param step An integer from 1 to 50, for a funnel.
      */
