@@ -252,7 +252,9 @@ internal class ExperimentsRuntime(
         storage = env.storage,
         endpoints = endpoints,
         send = { url, events -> ExperimentsHttp.postEvents(env.http, env.io, url, headers, events, env.now) },
-        deviceId = env.deviceId,
+        // The id the session assigned variants on: `Detour.initialize()` with another storage may
+        // change the id the Detour SDK gives later, and events must match the bucketing.
+        deviceId = { session?.deviceId ?: env.deviceId() },
         sendsDevEvents = config.devEvents,
         attributes = { session?.attributes ?: ownAttributes },
         now = env.now,

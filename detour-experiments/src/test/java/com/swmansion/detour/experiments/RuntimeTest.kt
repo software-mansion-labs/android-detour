@@ -525,6 +525,21 @@ class RuntimeTest {
     }
 
     @Test
+    fun `events carry the device id of the session, even if the Detour SDK gives another one later`() = runTest {
+        var id = "11111111-1111-4111-8111-111111111111"
+        val h = harness(backend = backendWith("""{"promo":${ruleJson("B")}}"""), deviceId = { id })
+        advanceUntilIdle()
+        val bucketedOn = id
+        id = "22222222-2222-4222-8222-222222222222"
+
+        h.runtime.experiment(promo).logOutcome("purchase")
+        advanceUntilIdle()
+
+        assertEquals(bucketedOn, h.backend.posted("/exposures").single().get("deviceId").asString)
+        assertEquals(bucketedOn, h.backend.posted("/api/analytics/event").single().get("device_id").asString)
+    }
+
+    @Test
     fun `a forced link and overrides work in a debuggable build only`() = runTest {
         val config = DetourExperimentsConfig(apiKey = "key-1", appId = "app-1", overrides = mapOf("dark_mode" to "B"))
         val release = harness(config = config)

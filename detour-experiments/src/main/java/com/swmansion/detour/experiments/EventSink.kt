@@ -29,7 +29,7 @@ internal class EventSink(
         storageKey = OUTBOX_STORAGE_KEY,
         batchSize = EventOutbox.MAX_BATCH_SIZE,
         url = endpoints.exposures,
-        // The id is not stored with a queued item: the Detour SDK owns it, so it is read at send time.
+        // The id is not stored with a queued item: the Detour SDK owns it, so it is added at send time.
         toWire = { item, id -> item.deepCopy().apply { addProperty("deviceId", id) } },
         keep = ::isSendableExposure,
         timestampOf = { Json.double(it.get("timestamp"))?.toLong() },
