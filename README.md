@@ -295,6 +295,13 @@ object DetourExperiments {
     suspend fun clearData()
     suspend fun refreshRemoteConfig(): DetourRemoteConfigRefreshResult
     suspend fun flush()
+
+    // For Java: the suspend functions with a callback, which runs on the main thread.
+    fun waitUntilReady(callback: Runnable)
+    fun clearData(callback: Runnable)
+    fun refreshRemoteConfig(callback: RefreshCallback)
+    fun flush(callback: Runnable)
+
     val pendingCount: Int
     val droppedCount: Int
     fun handleUrl(url: String): Boolean

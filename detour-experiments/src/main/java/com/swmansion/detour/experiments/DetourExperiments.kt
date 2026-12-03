@@ -3,10 +3,16 @@ package com.swmansion.detour.experiments
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A/B/n experiments and feature flags, assigned on the Detour device id.
@@ -146,6 +152,56 @@ object DetourExperiments {
     /** Sends the queued events now, unless a retry is scheduled. */
     suspend fun flush() {
         runtime?.flush()
+    }
+
+    /** [waitUntilReady] for Java callers. [callback] runs on the main thread. */
+    @JvmStatic
+    fun waitUntilReady(callback: Runnable) {
+        callBack(Unit, { waitUntilReady() }) { callback.run() }
+    }
+
+    /** [clearData] for Java callers. [callback] runs on the main thread, once the data is dropped. */
+    @JvmStatic
+    fun clearData(callback: Runnable) {
+        callBack(Unit, { clearData() }) { callback.run() }
+    }
+
+    /** [refreshRemoteConfig] for Java callers. [callback] runs on the main thread. */
+    @JvmStatic
+    fun refreshRemoteConfig(callback: RefreshCallback) {
+        callBack(
+            DetourRemoteConfigRefreshResult(changed = false, config = null),
+            { refreshRemoteConfig() },
+            callback::onRefreshed,
+        )
+    }
+
+    /** [flush] for Java callers. [callback] runs on the main thread, once the send has finished. */
+    @JvmStatic
+    fun flush(callback: Runnable) {
+        callBack(Unit, { flush() }) { callback.run() }
+    }
+
+    /** Receives the result of [refreshRemoteConfig]. */
+    fun interface RefreshCallback {
+        fun onRefreshed(result: DetourRemoteConfigRefreshResult)
+    }
+
+    private val callbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // The callback always runs, so a Java caller is never left waiting: after a failure it gets [onFailure].
+    private fun <T> callBack(onFailure: T, work: suspend () -> T, deliver: (T) -> Unit) {
+        callbackScope.launch {
+            val result = try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "[Detour:EXPERIMENTS] Unexpected error: ${e.message}", e)
+                onFailure
+            }
+            withContext(Dispatchers.Main) { deliver(result) }
+        }
     }
 
     /**
