@@ -46,6 +46,10 @@ internal class FakeBackend : okhttp3.Interceptor {
     @Volatile
     var remoteConfigFailure: RuntimeException? = null
 
+    // Runs while a remote config request is out, before it is answered.
+    @Volatile
+    var onRemoteConfigRequest: (() -> Unit)? = null
+
     val client: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder().addInterceptor(this).build()
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
@@ -54,6 +58,7 @@ internal class FakeBackend : okhttp3.Interceptor {
         val path = request.url.encodedPath
         requests += Recorded(request.method, path, request.headers, body)
         val reply = if (path.endsWith("/remote-config")) {
+            onRemoteConfigRequest?.invoke()
             remoteConfigGate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
             remoteConfigFailure?.let { throw it }
             remoteConfig

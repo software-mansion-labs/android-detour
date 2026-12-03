@@ -288,6 +288,28 @@ class RuntimeTest {
     }
 
     @Test
+    fun `a config fetched while consent is withdrawn is not stored, and enabling again fetches it`() = runTest {
+        val backend = backendWith("""{"promo":${ruleJson("B")}}""")
+        val h = harness(backend = backend)
+        backend.onRemoteConfigRequest = {
+            backend.onRemoteConfigRequest = null
+            h.runtime.setEnabled(false)
+        }
+        advanceUntilIdle()
+
+        assertEquals(1, backend.count("/remote-config"))
+        assertFalse(h.storage.store.containsKey(configKey))
+        assertFalse(configKey in h.storage.writes)
+
+        h.runtime.setEnabled(true)
+        advanceUntilIdle()
+
+        assertEquals(2, backend.count("/remote-config"))
+        assertEquals("B", h.runtime.experiment(promo).variant)
+        assertTrue(h.storage.store.containsKey(configKey))
+    }
+
+    @Test
     fun `setEnabled false before start wins over the config`() = runTest {
         val backend = backendWith("""{"promo":${ruleJson("B")}}""")
         val storage = InMemoryStorage()

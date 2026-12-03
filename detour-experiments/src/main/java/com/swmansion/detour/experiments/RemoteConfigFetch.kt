@@ -28,6 +28,8 @@ internal class RemoteConfigFetcher(
     private val headers: Map<String, String>,
     private val cache: RemoteConfigCache,
     private val log: ExperimentsLog,
+    // Consent, read when a request returns: it may have been withdrawn while the request was out.
+    private val mayStore: () -> Boolean,
 ) {
     private class Outcome(val config: DetourRemoteConfig?, val accessLost: Boolean)
 
@@ -58,6 +60,8 @@ internal class RemoteConfigFetcher(
 
     private suspend fun refreshOnce(): DetourRemoteConfigRefreshResult {
         val outcome = request()
+        // The answer is dropped, and the fetch is not settled: the next launch fetches again.
+        if (!mayStore()) return DetourRemoteConfigRefreshResult(changed = false, config = null)
         // The session of this launch keeps its assignments; the next cold start gets the defaults.
         val changed = if (outcome.accessLost) cache.clear() else cache.apply(outcome.config)
         cache.markFetchSettled()

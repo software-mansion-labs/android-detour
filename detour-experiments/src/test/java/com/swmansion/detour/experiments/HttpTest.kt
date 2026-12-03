@@ -100,7 +100,7 @@ class HttpTest {
 
     private fun kotlinx.coroutines.test.TestScope.fetcher(cache: RemoteConfigCache) = RemoteConfigFetcher(
         backgroundScope, Dispatchers.IO, client, server.url("/api/experiments/remote-config").toString(),
-        headers, cache, ExperimentsLog.SILENT,
+        headers, cache, ExperimentsLog.SILENT, mayStore = { true },
     )
 
     @Test

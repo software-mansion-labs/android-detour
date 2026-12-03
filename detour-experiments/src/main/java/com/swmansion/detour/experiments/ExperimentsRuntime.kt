@@ -27,7 +27,8 @@ internal class ExperimentsRuntime(
     private val overrides = if (env.debuggable) config.overrides else emptyMap()
     private val registeredKeys = config.registry.map { it.key }.toSet()
     private val cache = RemoteConfigCache(env.storage, config.appId)
-    private val fetcher = RemoteConfigFetcher(scope, env.io, env.http, endpoints.remoteConfig, headers, cache, log)
+    private val fetcher =
+        RemoteConfigFetcher(scope, env.io, env.http, endpoints.remoteConfig, headers, cache, log, mayStore = { enabled })
     private val ownAttributes by lazy { env.attributes() }
 
     @Volatile
