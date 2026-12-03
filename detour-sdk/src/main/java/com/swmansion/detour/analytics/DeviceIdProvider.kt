@@ -12,7 +12,7 @@ import java.util.UUID
  * Mirrors the RN SDK's `devicePersistence.ts`. Uses a double-checked locking
  * pattern with a [Mutex] to prevent concurrent generation of different IDs.
  */
-internal class DeviceIdProvider(private val storage: DetourStorage) {
+internal class DeviceIdProvider(val storage: DetourStorage) {
 
     @Volatile
     private var cachedId: String? = null

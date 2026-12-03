@@ -21,5 +21,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "com.swmansion.detour"
 include(":detour-sdk")
+include(":detour-experiments")
 include(":examples:example")
 include(":examples:example-deferred-only")

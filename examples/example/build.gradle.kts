@@ -57,6 +57,7 @@ android {
 dependencies {
     // Detour SDK
     implementation(project(":detour-sdk"))
+    implementation(project(":detour-experiments"))
 
     // Encrypted storage for custom storage example
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
