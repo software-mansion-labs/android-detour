@@ -23,7 +23,8 @@ class ExperimentResult internal constructor(
     fun logExposure() = exposure()
 
     /**
-     * Logs an outcome of the experiment, as a Detour App Event.
+     * Logs an outcome of the experiment, as a Detour App Event. On a result read before the
+     * session started, it is logged against the variant the device has when this is called.
      *
      * @param metric An App Event name: it matches `^[a-z0-9_]{1,64}$`, does not start with `af_` or
      *               `dt_`, and is not `opened_via_universal_link`. Any other name is dropped.

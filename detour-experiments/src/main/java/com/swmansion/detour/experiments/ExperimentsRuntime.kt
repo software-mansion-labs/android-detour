@@ -93,7 +93,7 @@ internal class ExperimentsRuntime(
             source = assignment.source,
             isResolved = resolved,
             exposure = { requestExposure(declaration, assignment, resolved) },
-            outcome = { metric, value, step -> logOutcome(declaration.key, assignment, metric, value, step) },
+            outcome = { metric, value, step -> logOutcome(declaration, assignment, resolved, metric, value, step) },
         )
         if (declaration.exposure == DetourExposureMode.AUTO) requestExposure(declaration, assignment, resolved)
         return result
@@ -290,17 +290,27 @@ internal class ExperimentsRuntime(
         )
     }
 
-    private fun logOutcome(key: String, assignment: ResolvedAssignment, metric: String, value: Double?, step: Int?) {
+    private fun logOutcome(
+        declaration: DetourExperiment,
+        assignment: ResolvedAssignment,
+        resolved: Boolean,
+        metric: String,
+        value: Double?,
+        step: Int?,
+    ) {
         val trimmed = metric.trim()
         if (trimmed.isEmpty()) return
         OutcomeRules.problem(value, step)?.let {
             log.warn("Outcome \"$trimmed\" dropped: $it.")
             return
         }
+        // A result read before the session started holds the default: like its exposure, the
+        // outcome takes the variant of now.
+        val current = if (resolved) assignment else resolveNow(declaration)
         val event = DetourOutcomeEvent(
-            experimentKey = key,
-            variant = assignment.variant,
-            source = assignment.source,
+            experimentKey = declaration.key,
+            variant = current.variant,
+            source = current.source,
             timestamp = env.now(),
             metric = trimmed,
             value = value,

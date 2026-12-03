@@ -206,6 +206,20 @@ class RuntimeTest {
     }
 
     @Test
+    fun `an outcome on a result read before ready is logged against the final variant`() = runTest {
+        val h = harness(backend = backendWith("""{"promo":${ruleJson("B")}}"""))
+
+        val early = h.runtime.experiment(promo)
+        advanceUntilIdle()
+        early.logOutcome("purchase")
+        advanceUntilIdle()
+
+        assertEquals("A", early.variant)
+        val outcome = h.backend.posted("/api/analytics/event").single()
+        assertEquals("B", outcome.getAsJsonObject("data").get("variant").asString)
+    }
+
+    @Test
     fun `while disabled nothing is stored, fetched or sent`() = runTest {
         val h = harness(
             config = DetourExperimentsConfig(apiKey = "key-1", appId = "app-1", enabled = false),
