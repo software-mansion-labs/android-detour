@@ -3,7 +3,7 @@ package com.swmansion.detour.api
 import android.util.Log
 import com.google.gson.Gson
 import com.swmansion.detour.DetourConfig
-import com.swmansion.detour.FlutterSdkHeaderResolver
+import com.swmansion.detour.SdkHeaderResolver
 import com.swmansion.detour.consent.GateDecision
 import kotlinx.coroutines.CancellationException
 import okhttp3.MediaType
@@ -62,5 +62,5 @@ internal suspend fun Request.Builder.detourHeaders(config: DetourConfig, sdkPack
     .addHeader("Content-Type", "application/json")
     .addHeader("Authorization", "Bearer ${config.apiKey}")
     .addHeader("X-App-ID", config.appId)
-    .addHeader("X-SDK", FlutterSdkHeaderResolver.sdkHeaderValue)
+    .addHeader("X-SDK", SdkHeaderResolver.sdkHeaderValue)
     .addHeader("X-SDK-Package", sdkPackage ?: requestSdkPackage(config))
